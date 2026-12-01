@@ -9,6 +9,7 @@ export type PostSummary = {
   description: string;
   date: string;
   tags: string[];
+  series?: string;
   cover?: CoverSpec;
   draft: boolean;
   minutes: number;

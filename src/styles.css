@@ -33,17 +33,8 @@ body {
   --accent-text: var(--accent-text-l, var(--fg));
   --inline: var(--inline-l, var(--fg));
   --hl: var(--hl-l, #ebebe6);
-  /* Token colors read by sugar-high's inline styles. */
-  --sh-keyword: #c2410c;
-  --sh-string: #0e7c3a;
-  --sh-class: #7c3aed;
-  --sh-identifier: #111111;
-  --sh-sign: #55554f;
-  --sh-comment: #8a8a85;
-  --sh-property: #1f3bff;
-  --sh-entity: #1f3bff;
-  --sh-jsxliterals: #0f766e;
-  --sh-space: inherit;
+  /* Code token colors use light-dark(), so follow the system scheme. */
+  color-scheme: light dark;
   background: var(--bg);
   color: var(--fg);
 }
@@ -58,15 +49,6 @@ body {
     --accent-text: var(--accent-text-d, var(--fg));
     --inline: var(--inline-d, var(--fg));
     --hl: var(--hl-d, #1c1c1f);
-    --sh-keyword: #ff8a5b;
-    --sh-string: #9be07a;
-    --sh-class: #c6a0f6;
-    --sh-identifier: #f2f2ee;
-    --sh-sign: #a8a8a2;
-    --sh-comment: #6e6e68;
-    --sh-property: #7fa8ff;
-    --sh-entity: #7fa8ff;
-    --sh-jsxliterals: #5ee0c8;
   }
 }
 
@@ -182,7 +164,32 @@ body {
   font-style: italic;
   color: var(--muted);
 }
-/* Code and images run a little wider than the text column. */
+/* Interactive figures: framed, and space reserved until they mount. */
+.prose figure.widget .widget-mount {
+  min-height: 240px;
+  padding: 24px;
+  background: var(--code-bg);
+}
+/* Math is rendered to SVG by Words and inherits the text color. */
+.prose svg[data-markdown="math-display"] {
+  margin: 28px auto !important;
+  max-width: 100%;
+  font-size: 21px;
+}
+.prose .nowrap {
+  white-space: nowrap;
+}
+
+/* Prose words colored like the noise in the figures. */
+.prose .k-e {
+  color: var(--accent-text);
+  font-weight: 600;
+}
+.widget-range {
+  accent-color: var(--accent, var(--fg));
+}
+
+/* Code, images and widgets run a little wider than the text column. */
 @media (min-width: 800px) {
   .prose .code,
   .prose figure {

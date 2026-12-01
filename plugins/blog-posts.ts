@@ -1,17 +1,22 @@
 /**
  * Vite plugin: compiles blog/*.md at build time into `virtual:blog-posts`,
  * so the Worker ships finished HTML and no Markdown tooling.
+ *
+ * Markdown goes through Words (https://diffs.com/words): GFM, footnotes, and
+ * TeX math (`$…$`, `$$…$$`) rendered to SVG. Code blocks, widget slots and
+ * figures use our own markup through its hooks; code is colored by Highlights
+ * with Pierre's light and dark themes.
  */
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import matter from "gray-matter";
-import { unified } from "unified";
-import remarkParse from "remark-parse";
-import remarkGfm from "remark-gfm";
-import remarkRehype from "remark-rehype";
-import rehypeStringify from "rehype-stringify";
-import { visit } from "unist-util-visit";
-import { highlight } from "sugar-high";
+import { createHtmlRenderer } from "@pierre/words/html";
+import {
+  codeToTokens,
+  isSupportedLanguage,
+  pierreDark,
+  pierreLight,
+} from "@pierre/highlights";
 import type { Plugin } from "vite";
 
 const VIRTUAL_ID = "virtual:blog-posts";
@@ -23,6 +28,8 @@ export type CompiledPost = {
   description: string;
   date: string;
   tags: string[];
+  /** A running series, e.g. "Learning" for posts written to learn a topic. */
+  series?: string;
   /** A style name, or `{ style, seed, palette, ...knobs }`. */
   cover?: string | Record<string, string | number>;
   draft: boolean;
@@ -38,9 +45,9 @@ const escapeHtml = (s: string) =>
     .replace(/"/g, "&quot;");
 
 /** `{4,6-8}` in a code fence's meta → the set of lines to highlight. */
-function highlightedLines(meta: string | null | undefined): Set<number> {
+function highlightedLines(meta: string): Set<number> {
   const out = new Set<number>();
-  const match = meta?.match(/\{([\d,\s-]+)\}/);
+  const match = meta.match(/\{([\d,\s-]+)\}/);
   for (const part of match?.[1].split(",") ?? []) {
     const [a, b] = part.trim().split("-").map(Number);
     for (let n = a; n <= (b || a); n++) out.add(n);
@@ -48,74 +55,106 @@ function highlightedLines(meta: string | null | undefined): Set<number> {
   return out;
 }
 
-// Highlightable languages; anything else renders as plain text.
-const CODE_LANGS = new Set([
-  "js",
-  "jsx",
-  "ts",
-  "tsx",
-  "javascript",
-  "typescript",
-  "json",
-  "css",
-  "html",
-  "rust",
-  "rs",
-  "go",
-  "py",
-  "python",
-  "sh",
-  "bash",
-]);
+// Fence languages that get our code block (Highlights knows ~190; these are
+// the ones posts are likely to use). Others fall back to Words' own block.
+const CODE_LANGS = [
+  ...["text", "txt", "plain", "js", "jsx", "ts", "tsx", "javascript"],
+  ...["typescript", "json", "jsonc", "css", "scss", "html", "xml", "svg"],
+  ...["rust", "rs", "go", "py", "python", "c", "cpp", "h", "zig", "wat"],
+  ...["wasm", "java", "kotlin", "swift", "ruby", "rb", "lua", "sh", "bash"],
+  ...["zsh", "shell", "console", "toml", "yaml", "yml", "ini", "sql"],
+  ...["graphql", "md", "markdown", "diff", "dockerfile", "makefile", "glsl"],
+  ...["wgsl", "tex", "latex", "haskell", "hs", "ocaml", "elixir", "clojure"],
+];
 
-/** Code fences → highlighted blocks with line numbers. */
-function remarkCode() {
-  return (tree: any) => {
-    visit(tree, "code", (node: any, index, parent: any) => {
-      const lang = (node.lang ?? "").toLowerCase();
-      const marked = highlightedLines(node.meta);
-      const lines = (
-        CODE_LANGS.has(lang) ? highlight(node.value) : escapeHtml(node.value)
-      ).split("\n");
-      const body = lines
-        .map(
-          (line, i) =>
-            `<span class="line${marked.has(i + 1) ? " hl" : ""}"><span class="ln">${i + 1}</span>${line}</span>`,
-        )
-        .join("");
-      parent.children[index!] = {
-        type: "html",
-        value: `<div class="code" data-lang="${escapeHtml(lang)}"><pre><code>${body}</code></pre></div>`,
-      };
-    });
-  };
+const escapeAttr = (s: string) => s.replace(/"/g, "&quot;");
+
+/** One line of tokens → spans colored for light and dark via light-dark(). */
+function tokensHtml(tokens: ReturnType<typeof codeToTokens>["tokens"][number]) {
+  return tokens
+    .map(({ content, htmlStyle, color }) => {
+      const style = htmlStyle
+        ? Object.entries(htmlStyle)
+            .map(([k, v]) => `${k}:${v}`)
+            .join(";")
+        : color
+          ? `color:${color}`
+          : "";
+      const text = escapeHtml(content);
+      return style ? `<span style="${escapeAttr(style)}">${text}</span>` : text;
+    })
+    .join("");
+}
+
+/** Code fence → highlighted block with line numbers. */
+function codeBlock(code: string, language: string, meta: string) {
+  const marked = highlightedLines(meta);
+  const source = code.replace(/\n$/, "");
+  const lines = isSupportedLanguage(language)
+    ? codeToTokens(source, {
+        lang: language,
+        themes: { light: pierreLight, dark: pierreDark },
+        defaultColor: "light-dark()",
+      }).tokens.map(tokensHtml)
+    : source.split("\n").map(escapeHtml);
+  const body = lines
+    .map(
+      (line, i) =>
+        `<span class="line${marked.has(i + 1) ? " hl" : ""}"><span class="ln">${i + 1}</span>${line}</span>`,
+    )
+    .join("");
+  return `<div class="code" data-lang="${escapeHtml(language)}"><pre><code>${body}</code></pre></div>`;
+}
+
+/**
+ * A `widget` fence → a slot the post page mounts an interactive component in:
+ *
+ *     ```widget lwe/clock
+ *     Optional caption.
+ *     ```
+ */
+function widgetSlot(name: string, caption: string) {
+  const cap = caption ? `<figcaption>${escapeHtml(caption)}</figcaption>` : "";
+  return `<figure class="widget" data-widget="${escapeHtml(name)}"><div class="widget-mount"></div>${cap}</figure>`;
 }
 
 /** A paragraph holding only an image → <figure>, with its title as the caption. */
-function remarkFigures() {
-  return (tree: any) => {
-    visit(tree, "paragraph", (node: any, index, parent: any) => {
-      if (node.children.length !== 1 || node.children[0].type !== "image")
-        return;
-      const { url, alt, title } = node.children[0];
-      const caption = title
-        ? `<figcaption>${escapeHtml(title)}</figcaption>`
-        : "";
-      parent.children[index!] = {
-        type: "html",
-        value: `<figure><img src="${escapeHtml(url)}" alt="${escapeHtml(alt ?? "")}" loading="lazy">${caption}</figure>`,
-      };
-    });
-  };
+function figure(html: string) {
+  const img = html.match(/^<p[^>]*>(<img [^>]*>)<\/p>$/);
+  if (!img) return html;
+  const title = img[1].match(/ title="([^"]*)"/)?.[1];
+  const tag = img[1].replace(/ title="[^"]*"/, "");
+  return `<figure>${tag}${title ? `<figcaption>${title}</figcaption>` : ""}</figure>`;
 }
 
-const processor = unified()
-  .use(remarkParse)
-  .use(remarkGfm)
-  .use(remarkCode)
-  .use(remarkFigures)
-  .use(remarkRehype, { allowDangerousHtml: true })
-  .use(rehypeStringify, { allowDangerousHtml: true });
+function renderMarkdown(source: string) {
+  // A renderer is a session that reuses earlier output, so use one per post.
+  const renderer = createHtmlRenderer({
+    math: true,
+    controls: false,
+    lineNumbers: false,
+    // The only raw HTML posts may use; anything else is dropped.
+    allowedHtml: { span: ["class"], sup: [], sub: [], br: [] },
+    components: { p: figure },
+    plugins: {
+      renderers: [
+        {
+          language: "widget",
+          render: ({ meta, code }) => widgetSlot(meta, code.trim()),
+        },
+        {
+          language: CODE_LANGS,
+          render: ({ code, language, meta }) => codeBlock(code, language, meta),
+        },
+      ],
+    },
+  });
+  try {
+    return renderer.render(source, false).html;
+  } finally {
+    renderer.dispose();
+  }
+}
 
 function compile(file: string): CompiledPost {
   const { data, content } = matter(readFileSync(file, "utf8"));
@@ -130,6 +169,7 @@ function compile(file: string): CompiledPost {
     description: String(data.description ?? ""),
     date,
     tags: Array.isArray(data.tags) ? data.tags.map(String) : [],
+    series: data.series ? String(data.series) : undefined,
     cover:
       data.cover && typeof data.cover === "object"
         ? data.cover
@@ -138,7 +178,7 @@ function compile(file: string): CompiledPost {
           : undefined,
     draft: Boolean(data.draft),
     minutes: Math.max(1, Math.round(words / 230)),
-    html: String(processor.processSync(content)),
+    html: renderMarkdown(content),
   };
 }
 

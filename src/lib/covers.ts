@@ -29,6 +29,8 @@ export const COVER_STYLES = [
   "Barcode",
   "Blocks",
   "Harmonograph",
+  "Lattice",
+  "Matrix",
 ] as const;
 export type CoverStyle = (typeof COVER_STYLES)[number];
 
@@ -839,6 +841,88 @@ function field(
         py = y;
       }
       return m.field();
+    }
+    case "Lattice": {
+      // A skewed 2D lattice with a Gaussian cloud around every point, and
+      // the noisy sample (point + error) that LWE actually publishes.
+      const sp = knob("spacing", 0.25, 0.8) * H,
+        skew = knob("skew", -0.9, 0.9),
+        squash = knob("squash", 0.5, 1.2),
+        rot = knob("angle", 0, TAU),
+        sigma = knob("noise", 0.08, 0.35) * sp,
+        drift = knob("error", 0, 0.4) * sp,
+        dots = int("dots", 0, 1),
+        salt = r() * 1000;
+      const [c, s] = [Math.cos(rot), Math.sin(rot)];
+      const b1 = [sp * c, sp * s];
+      const b2 = [sp * (skew * c - squash * s), sp * (skew * s + squash * c)];
+      const det = b1[0] * b2[1] - b1[1] * b2[0];
+      const ox = r() * sp,
+        oy = r() * sp;
+      const noise = (i: number, j: number, k: number) => {
+        const h =
+          Math.sin(i * 127.1 + j * 311.7 + k * 74.7 + salt) * 43758.5453;
+        return (h - Math.floor(h)) * 2 - 1;
+      };
+      const dotR = Math.max(0.8, sp * 0.06);
+      return {
+        binary: false,
+        value: (x, y) => {
+          const px = x - ox,
+            py = y - oy;
+          const u = Math.floor((px * b2[1] - py * b2[0]) / det),
+            v = Math.floor((py * b1[0] - px * b1[1]) / det);
+          let cloud = 0;
+          for (let i = u - 1; i <= u + 2; i++)
+            for (let j = v - 1; j <= v + 2; j++) {
+              const lx = i * b1[0] + j * b2[0],
+                ly = i * b1[1] + j * b2[1];
+              cloud += Math.exp(
+                -((px - lx) ** 2 + (py - ly) ** 2) / (2 * sigma * sigma),
+              );
+              if (dots) {
+                const ex = lx + noise(i, j, 0) * drift,
+                  ey = ly + noise(i, j, 1) * drift;
+                if ((px - ex) ** 2 + (py - ey) ** 2 <= dotR * dotR) return 1;
+              }
+            }
+          return Math.min(1, cloud * 0.9);
+        },
+      };
+    }
+    case "Matrix": {
+      // Structured LWE's public matrix: each row is the one above shifted
+      // right, with the wrapped entry negated. Blocks repeat across like the
+      // "module" in Module-LWE.
+      const cell = int("cell", 2, 8),
+        blocks = int("blocks", 1, 4),
+        structure = knob("structure", 0.6, 1),
+        contrast = knob("contrast", 0.6, 1.4),
+        gap = int("gap", 0, 1),
+        salt = r() * 1000;
+      const n = Math.max(2, Math.ceil(H / cell));
+      const rows = Array.from({ length: blocks }, () =>
+        Array.from({ length: n }, () => r()),
+      );
+      const hash = (i: number, j: number, k: number) => {
+        const h =
+          Math.sin(i * 12.9898 + j * 78.233 + k * 37.719 + salt) * 43758.5453;
+        return h - Math.floor(h);
+      };
+      return {
+        binary: false,
+        value: (x, y) => {
+          if (gap && x % (n * cell) === 0) return 0;
+          const i = Math.floor(y / cell),
+            j = Math.floor(x / cell);
+          const jj = j % n;
+          const row = rows[Math.floor(j / n) % blocks];
+          let v = row[(((jj - i) % n) + n) % n];
+          if (jj < i) v = 1 - v;
+          if (hash(i, j, 0) > structure) v = hash(i, j, 1);
+          return Math.min(1, Math.max(0, 0.5 + (v - 0.5) * contrast));
+        },
+      };
     }
     default:
       return field(seed, 0, W, H, params, report);

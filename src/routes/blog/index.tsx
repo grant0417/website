@@ -26,6 +26,12 @@ function Meta({ post }: { post: PostSummary }) {
   return (
     <span className="font-pixel text-[11px] text-(--muted)">
       {formatDate(post.date)} · {post.minutes} min
+      {post.series && (
+        <>
+          {" · "}
+          <span className="text-(--accent-text)">{post.series}</span>
+        </>
+      )}
       {post.draft && " · draft"}
       {post.tags.length > 0 && (
         <>

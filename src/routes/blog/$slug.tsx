@@ -1,7 +1,9 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { formatDate, getPost } from "@/lib/blog";
 import { assignLooks, postColorVars } from "@/lib/covers";
+import { useRef } from "react";
 import { Cover } from "@/components/cover";
+import { PostWidgets } from "@/components/post-widgets";
 
 export const Route = createFileRoute("/blog/$slug")({
   component: Post,
@@ -27,6 +29,7 @@ function Post() {
   const looks = assignLooks(all);
   const look = looks[index];
   const older = all[index + 1];
+  const article = useRef<HTMLElement>(null);
 
   return (
     <div
@@ -47,6 +50,9 @@ function Post() {
       <main className="mx-auto max-w-[680px]">
         <div className="mt-9 mb-3.5 flex flex-wrap gap-x-[18px] gap-y-2 font-pixel text-[11px] text-(--muted)">
           <span>{formatDate(post.date)}</span>
+          {post.series && (
+            <span className="text-(--accent-text)">{post.series}</span>
+          )}
           <span>{post.minutes} min read</span>
           {post.draft && <span>draft</span>}
           {post.tags.map((tag) => (
@@ -64,9 +70,12 @@ function Post() {
           </p>
         )}
         <article
+          key={post.slug}
+          ref={article}
           className="prose"
           dangerouslySetInnerHTML={{ __html: post.html }}
         />
+        <PostWidgets article={article} html={post.html} />
 
         <nav className="mt-14 grid gap-4 sm:grid-cols-2">
           {older ? (
